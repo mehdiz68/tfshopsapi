@@ -241,6 +241,29 @@ namespace Repository.Service
 
             prs.groups = ProductAttributeGroupSelects;
 
+            var productLinkAttributeIds = new HashSet<int>(prs.groups
+                .SelectMany(group => group.ProductAttributeGroupSelects)
+                .Where(attribute => attribute.DataType == 10)
+                .Select(attribute => attribute.attid));
+            var linkedProductIds = new HashSet<int>();
+            foreach (var attribute in prs.PAttributeSelect)
+            {
+                int linkedProductId;
+                if (productLinkAttributeIds.Contains(attribute.Id) &&
+                    int.TryParse(attribute.Value, out linkedProductId) && linkedProductId > 0)
+                    linkedProductIds.Add(linkedProductId);
+            }
+
+            if (linkedProductIds.Count > 0)
+            {
+                prs.AttributeProductLinks = context.Set<Product>().AsNoTracking()
+                    .Where(product => linkedProductIds.Contains(product.Id) && product.IsActive &&
+                        product.ProductPrices.Any(price => price.IsDefault))
+                    .Select(product => new { product.Id, product.Name, product.PageAddress })
+                    .ToDictionary(product => product.Id.ToString(CultureInfo.InvariantCulture),
+                        product => new AttributeProductLink { Name = product.Name, PageAddress = product.PageAddress });
+            }
+
             return prs;
         }
         public IEnumerable<ProductDetailItem> ProductDetailItems(List<int> productPriceId)

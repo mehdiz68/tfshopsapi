@@ -184,6 +184,7 @@ namespace Domain.ViewModels
         public IEnumerable<string> Models { get; set; }
         public IEnumerable<productgarantyShortVM> Garanties { get; set; }
         public IEnumerable<PAttributeSelect> PAttributeSelect { get; set; }
+        public Dictionary<string, AttributeProductLink> AttributeProductLinks { get; set; }
         public PrGallery PrGallery { get; set; }
         public IEnumerable<tagvm> Tags{ get; set; }
         public string Data { get; set; }
@@ -198,6 +199,12 @@ namespace Domain.ViewModels
     public class ProductAttributeGroupSelectsvm
     {
         public IEnumerable<groupAttsvm> ProductAttributeGroupSelects { get; set; }
+    }
+
+    public class AttributeProductLink
+    {
+        public string Name { get; set; }
+        public string PageAddress { get; set; }
     }
     public class groupAttsvm
     {
