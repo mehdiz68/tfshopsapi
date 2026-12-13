@@ -4605,10 +4605,83 @@ namespace TfShop.Controllers
             }
         }
 
-        // معادل JSON اکشن قدیمی CartController.GotoStep3: اعتبارسنجی نهایی قبل از رفتن به مرحله‌ی
-        // پرداخت (آیا بازه‌ی زمانی انتخابی هنوز خالیه، آیا موجودی/قیمت محصولات عوض نشده). برخلاف
-        // نسخه‌ی قدیمی که shippings رو توی کوکی سمت سرور ذخیره می‌کرد، این‌جا فقط validate می‌کنه؛
-        // فرانت (که سبد رو توی localStorage نگه می‌داره) خودش shippings رو روی آیتم‌ها ست می‌کنه.
+        private JsonResult ValidateCheckoutItems(List<Basket> items, string userId)
+        {
+            var ids = items.Select(x => x.ProductPriceId).Distinct().ToList();
+            var prices = uow.ProductPriceRepository.GetQueryList().AsNoTracking()
+                .Where(x => ids.Contains(x.Id))
+                .Select(x => new { x.Id, x.IsActive, x.ProductStateId, x.Price, x.Quantity, x.MaxBasketCount,
+                    x.ProductId, x.Product.TaxId, x.Product.BrandId,
+                    CategoryId = x.Product.ProductCategories.Select(c => (int?)c.Id).FirstOrDefault() })
+                .ToDictionary(x => x.Id);
+            var now = DateTime.Now;
+            var offers = uow.ProductOfferRepository.GetQueryList().AsNoTracking()
+                .Where(x => x.ProductPriceId.HasValue && ids.Contains(x.ProductPriceId.Value) && x.Quantity > 0 && x.Value > 0
+                    && x.Offer.IsActive && x.Offer.state
+                    && (x.Offer.StartDate == null || x.Offer.StartDate <= now)
+                    && (x.Offer.ExpireDate == null || x.Offer.ExpireDate >= now))
+                .ToList().ToLookup(x => x.ProductPriceId);
+            var removed = new HashSet<int>();
+            var correctedPrices = new List<object>();
+            var correctedQuantities = new List<object>();
+            var offerAlreadyUsed = false;
+
+            foreach (var item in items)
+            {
+                if (!prices.TryGetValue(item.ProductPriceId, out var price)
+                    || !price.IsActive || price.ProductStateId > 2 || price.Quantity <= 0)
+                {
+                    removed.Add(item.ProductPriceId);
+                    continue;
+                }
+
+                // Basket.Price is the displayed unit price, not the database list price.
+                var productService = uow.ProductRepository;
+                var basePrice = productService.GetPrice(price.ProductId, price.Price, price.TaxId);
+                var finalPrice = basePrice - productService.GetOff(price.Id, price.CategoryId ?? 0, price.BrandId, basePrice);
+                var limit = Math.Min(price.Quantity, price.MaxBasketCount);
+                var offer = offers[item.ProductPriceId].FirstOrDefault(x => x.Id == productService.offerId);
+                if (offer != null)
+                {
+                    var existingOfferOrder = uow.OrderRowRepository.GetQueryList().Any(x =>
+                        x.Order.UserId == userId && x.ProductPriceId == item.ProductPriceId
+                        && x.ProductOffer.Offer.CodeTypeValueCode == 1 && x.ProductOffer.OfferId == offer.OfferId
+                        && x.Order.OrderStates.Any(a => a.state == OrderStatus.تایید_پرداخت)
+                        && !x.Order.OrderStates.Any(a => a.state == OrderStatus.لغو_شده));
+                    if (existingOfferOrder)
+                    {
+                        removed.Add(item.ProductPriceId);
+                        offerAlreadyUsed = true;
+                        continue;
+                    }
+                    limit = Math.Min(limit, Math.Min(offer.Quantity, offer.MaxBasketCount));
+                }
+
+                if (limit <= 0)
+                {
+                    removed.Add(item.ProductPriceId);
+                    continue;
+                }
+                if (item.Price != finalPrice)
+                    correctedPrices.Add(new { ProductPriceId = price.Id, Price = finalPrice });
+                if (item.Quantity < 1 || item.Quantity > limit)
+                    correctedQuantities.Add(new { ProductPriceId = price.Id, Quantity = Math.Max(1, Math.Min(item.Quantity, limit)) });
+            }
+
+            if (removed.Count == 0 && correctedPrices.Count == 0 && correctedQuantities.Count == 0)
+                return null;
+
+            return Json(new
+            {
+                statusCode = 409,
+                removeProductPriceIds = removed,
+                correctedPrices,
+                correctedQuantities,
+                offerAlreadyUsed
+            }, JsonRequestBehavior.AllowGet);
+        }
+
+        // The storefront stores shipping selections only after this validation succeeds.
         [HttpPost]
         [JWTAuthorize]
         public JsonResult GotoStep3(List<Basket> BasketItems, BasketShipping[] shippings)
@@ -4627,6 +4700,9 @@ namespace TfShop.Controllers
 
             try
             {
+                var cartConflict = ValidateCheckoutItems(BasketItems, userid);
+                if (cartConflict != null) return cartConflict;
+
                 #region چک کردن تکمیل نشدن بازه زمانی انتخابی
                 bool validDeliveryDate = true;
                 var userCityid = uow.UserRepository.GetByID(userid)?.CityId;
@@ -4664,112 +4740,6 @@ namespace TfShop.Controllers
                     }, JsonRequestBehavior.AllowGet);
                 #endregion
 
-                #region چک کردن موجودی‌ها و تغییر قیمت/تعداد
-                bool validExist = true, validprice = true, validQuantity = true, validOfferOnTimeBuy = true;
-                var removeIds = new List<int>();
-                foreach (var item in BasketItems)
-                {
-                    var prp = uow.ProductPriceRepository.Get(x => new { x.MaxBasketCount, x.Quantity, x.Price }, x => x.Id == item.ProductPriceId).FirstOrDefault();
-                    if (prp == null)
-                    {
-                        removeIds.Add(item.ProductPriceId);
-                        validExist = false;
-                        continue;
-                    }
-
-                    var proffer = uow.ProductOfferRepository.Get(x => x, a => a.Quantity > 0 && a.Value > 0 && a.ProductPrice.ProductStateId < 3 && a.ProductPriceId == item.ProductPriceId && a.Offer.IsActive && a.Offer.state == true && ((a.Offer.ExpireDate != null && a.Offer.ExpireDate >= DateTime.Now) || a.Offer.ExpireDate == null) && ((a.Offer.StartDate != null && a.Offer.StartDate <= DateTime.Now) || a.Offer.StartDate == null));
-
-                    if (uow.ProductPriceRepository.Any(x => x.Id, x => x.Id == item.ProductPriceId && x.ProductStateId > 2))
-                    {
-                        removeIds.Add(item.ProductPriceId);
-                        validExist = false;
-                    }
-                    if (prp.Price != item.Price)
-                        validprice = false;
-
-                    if (proffer.Any())
-                    {
-                        int offerId = proffer.First().OfferId;
-                        if (uow.OrderRowRepository.Get(x => x.Id, x => x.Order.UserId == userid && x.ProductPriceId == item.ProductPriceId && x.ProductOffer.Offer.CodeTypeValueCode == 1 && x.ProductOffer.OfferId == offerId && x.Order.OrderStates.Any(a => a.state == OrderStatus.تایید_پرداخت) && !x.Order.OrderStates.Any(a => a.state == OrderStatus.لغو_شده), null, "ProductOffer,Order.OrderStates").Any())
-                        {
-                            validOfferOnTimeBuy = false;
-                            removeIds.Add(item.ProductPriceId);
-                        }
-
-                        var proffercurrent = proffer.First();
-                        int max = proffercurrent.MaxBasketCount < proffercurrent.Quantity ? proffercurrent.MaxBasketCount : proffercurrent.Quantity;
-                        if (item.Quantity > max)
-                            validQuantity = false;
-                    }
-                    else
-                    {
-                        if (prp.MaxBasketCount < item.Quantity || prp.Quantity < item.Quantity)
-                            validQuantity = false;
-                    }
-                }
-
-                if (!validExist || !validOfferOnTimeBuy)
-                {
-                    return Json(new
-                    {
-                        message = !validOfferOnTimeBuy
-                            ? "یکی از محصولات موجود در سبد شما به علت خرید در تخفیف فعلی، حذف شد. پس از اتمام تخفیف می توانید دوباره از آن محصول خرید نمایید."
-                            : "برخی از کالاهای شما ناموجود شدند. پس از بررسی، اقدام به ادامه فرآیند خرید نمایید.",
-                        removeProductPriceIds = removeIds.Distinct().ToList(),
-                        statusCode = 500
-                    }, JsonRequestBehavior.AllowGet);
-                }
-
-                if (!validprice)
-                {
-                    var correctedPrices = BasketItems.Select(item => new
-                    {
-                        ProductPriceId = item.ProductPriceId,
-                        Price = uow.ProductPriceRepository.Get(x => x.Price, x => x.Id == item.ProductPriceId).First()
-                    }).ToList();
-
-                    return Json(new
-                    {
-                        message = "برخی از کالاهای شما تغییر قیمت داشته اند. پس از بررسی و در صورت تمایل اقدام به ادامه فرآیند خرید نمایید.",
-                        correctedPrices = correctedPrices,
-                        statusCode = 500
-                    }, JsonRequestBehavior.AllowGet);
-                }
-
-                if (!validQuantity)
-                {
-                    var correctedQuantities = new List<object>();
-                    foreach (var item in BasketItems)
-                    {
-                        var prp = uow.ProductPriceRepository.Get(x => new { x.MaxBasketCount, x.Quantity }, x => x.Id == item.ProductPriceId).First();
-                        var proffer = uow.ProductOfferRepository.Get(x => x, a => a.Quantity > 0 && a.Value > 0 && a.ProductPrice.ProductStateId < 3 && a.ProductPriceId == item.ProductPriceId && a.Offer.IsActive && a.Offer.state == true && ((a.Offer.ExpireDate != null && a.Offer.ExpireDate >= DateTime.Now) || a.Offer.ExpireDate == null) && ((a.Offer.StartDate != null && a.Offer.StartDate <= DateTime.Now) || a.Offer.StartDate == null));
-
-                        int max;
-                        bool ok;
-                        if (proffer.Any())
-                        {
-                            var proffercurrent = proffer.First();
-                            max = proffercurrent.MaxBasketCount < proffercurrent.Quantity ? proffercurrent.MaxBasketCount : proffercurrent.Quantity;
-                            ok = item.Quantity <= max;
-                        }
-                        else
-                        {
-                            max = prp.MaxBasketCount < item.Quantity ? prp.MaxBasketCount : prp.Quantity;
-                            ok = prp.MaxBasketCount >= item.Quantity && prp.Quantity >= item.Quantity;
-                        }
-
-                        if (!ok)
-                            correctedQuantities.Add(new { ProductPriceId = item.ProductPriceId, Quantity = max });
-                    }
-
-                    return Json(new
-                    {
-                        message = "برخی از کالاهای شما تغییر موجودی داشته اند. پس از بررسی و در صورت تمایل اقدام به ادامه فرآیند خرید نمایید.",
-                        correctedQuantities = correctedQuantities,
-                        statusCode = 500
-                    }, JsonRequestBehavior.AllowGet);
-                }
-                #endregion
 
                 return Json(new { statusCode = 200 }, JsonRequestBehavior.AllowGet);
             }
@@ -5469,6 +5439,9 @@ namespace TfShop.Controllers
                 if (firstAddressId.HasValue)
                     addressCityId = uow.UserAddressRepository.GetByID(firstAddressId.Value)?.CityId;
 
+                var cartConflict = ValidateCheckoutItems(BasketItems, userid);
+                if (cartConflict != null) return cartConflict;
+
                 var basketStep1 = GetBasket(BasketItems, 2, userid, addressCityId);
                 if (basketStep1 == null)
                     return Json(new { statusCode = 404 }, JsonRequestBehavior.AllowGet);
@@ -5506,25 +5479,6 @@ namespace TfShop.Controllers
                 }
                 if (!validDeliveryDate)
                     return Json(new { statusCode = 4041 }, JsonRequestBehavior.AllowGet);
-
-                bool validExist = true, validprice = true, validQuantity = true;
-                foreach (var item in BasketItems)
-                {
-                    var prp = uow.ProductPriceRepository.Get(x => new { x.MaxBasketCount, x.Quantity, x.Price }, x => x.Id == item.ProductPriceId).FirstOrDefault();
-                    if (prp == null || uow.ProductPriceRepository.Any(x => x.Id, x => x.Id == item.ProductPriceId && x.ProductStateId > 2))
-                    {
-                        validExist = false;
-                        continue;
-                    }
-                    if (prp.Price != item.Price)
-                        validprice = false;
-                    if (prp.MaxBasketCount < item.Quantity || prp.Quantity < item.Quantity)
-                        validQuantity = false;
-                }
-                if (!validExist)
-                    return Json(new { statusCode = 4042 }, JsonRequestBehavior.AllowGet);
-                if (!validprice || !validQuantity)
-                    return Json(new { statusCode = 4043 }, JsonRequestBehavior.AllowGet);
 
                 var productBoxes = ToLegacyProductBoxes(basketStep1);
 
