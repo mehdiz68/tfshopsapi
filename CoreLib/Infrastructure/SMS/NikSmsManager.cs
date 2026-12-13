@@ -20,6 +20,22 @@ namespace CoreLib.Infrastructure.SMS
             return new sr { data = a.Data, status = a.Status.ToString(), ReturnType = !String.IsNullOrEmpty(a.Data) ? true : false };
         }
 
+        public static async Task<sr> SendTrackedSingleAsync(string message, string mobile, string username, string password, string sender)
+        {
+            var api = new PublicApiV2(username, password);
+            var response = await api.SendOne(sender, mobile, message, null, null);
+            var sms = response.Data;
+            return new sr
+            {
+                data = sms != null && sms.NikId > 0
+                    ? sms.NikId.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : null,
+                status = response.Status + "/" + (sms == null ? "missing" : sms.Status.ToString()),
+                ReturnType = sms != null && sms.NikId > 0
+                    && sms.Status == NikSms.Library.Net.ViewModels.ApiV2SmsReturn.Successful
+            };
+        }
+
         public async static Task<sr> ss(string message, string mobiles, string Username, string Password, string SmsSender)
         {
             message = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(message));

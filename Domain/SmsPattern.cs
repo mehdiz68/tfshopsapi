@@ -109,6 +109,12 @@ namespace Domain
         عدم_تایید_کارت_به_کارت,
         [Display(Name = "آماده ارسال سفارش اشتراکی")]
         آماده_ارسال_سفارش_اشتراکی,
+        [Display(Name = "پرداخت با لینک - اطلاع مدیر")]
+        PaymentLinkAdminPending = 40,
+        [Display(Name = "پرداخت با لینک - تایید")]
+        PaymentLinkApproved = 41,
+        [Display(Name = "پرداخت با لینک - عدم تایید")]
+        PaymentLinkRejected = 42,
     }
 }
 

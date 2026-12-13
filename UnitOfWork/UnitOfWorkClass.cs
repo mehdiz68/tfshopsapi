@@ -1299,6 +1299,24 @@ namespace UnitOfWork
             }
         }
 
+        private GenericRepository<PaymentLinkOption> paymentLinkOptions;
+        public GenericRepository<PaymentLinkOption> PaymentLinkOptions
+        {
+            get { return paymentLinkOptions ?? (paymentLinkOptions = new GenericRepository<PaymentLinkOption>(context)); }
+        }
+
+        private GenericRepository<OrderPaymentLinkVisit> paymentLinkVisits;
+        public GenericRepository<OrderPaymentLinkVisit> PaymentLinkVisits
+        {
+            get { return paymentLinkVisits ?? (paymentLinkVisits = new GenericRepository<OrderPaymentLinkVisit>(context)); }
+        }
+
+        private GenericRepository<OrderPaymentLinkAdminNotice> paymentLinkAdminNotices;
+        public GenericRepository<OrderPaymentLinkAdminNotice> PaymentLinkAdminNotices
+        {
+            get { return paymentLinkAdminNotices ?? (paymentLinkAdminNotices = new GenericRepository<OrderPaymentLinkAdminNotice>(context)); }
+        }
+
         public BankAccountService BankAccountRepository
         {
             get

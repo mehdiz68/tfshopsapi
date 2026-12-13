@@ -139,6 +139,9 @@ namespace DataLayer
         public DbSet<GalleryCategory> GalleryCategories { get; set; }
         public DbSet<GalleryImage> GalleryImages { get; set; }
         public DbSet<BankAccount> BankAccounts { get; set; }
+        public DbSet<PaymentLinkOption> PaymentLinkOptions { get; set; }
+        public DbSet<OrderPaymentLinkVisit> OrderPaymentLinkVisits { get; set; }
+        public DbSet<OrderPaymentLinkAdminNotice> OrderPaymentLinkAdminNotices { get; set; }
         public DbSet<BankAccountOnlineInfo> BankAccountOnlineInfos { get; set; }
         public DbSet<ForWhat> ForWhats { get; set; }
         public DbSet<Order> Orders { get; set; }
@@ -215,6 +218,8 @@ namespace DataLayer
         protected override void OnModelCreating(DbModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
+            modelBuilder.Entity<PaymentLinkOption>().HasOptional(x => x.Icon)
+                .WithMany().HasForeignKey(x => x.IconAttachmentId).WillCascadeOnDelete(false);
             modelBuilder.Entity<Order>()
            .HasMany(e => e.OrderAttributeSelects)
            .WithRequired(e => e.Order)

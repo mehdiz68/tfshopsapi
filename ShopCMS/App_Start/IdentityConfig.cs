@@ -109,7 +109,7 @@ namespace TfShop
 
             await Task.FromResult(0);
         }
-        public async Task SendSMSAsync(IdentityMessage message, string template = null, string token = null, string token2 = null, string token3 = null, string token10 = null, string token20 = null, bool Public = false, bool unsent = false)
+        public async Task SendSMSAsync(IdentityMessage message, string template = null, string token = null, string token2 = null, string token3 = null, string token10 = null, string token20 = null, bool Public = false, bool unsent = false, bool sendText = false, string paymentLinkOrder = null)
         {
             // Credentials:
             string SMSUsername, SMSPassword, SMSSenderNumber, SMSDomainName, SMSCompany, siteName = "";
@@ -158,6 +158,16 @@ namespace TfShop
                 //    uow.UnSentMessageRepository.Insert(new UnSentMessage() { InsertDate = DateTime.Now, IsActive = true, Mobile = message.Destination, state = false, Text = message.Body });
                 //    uow.Save();
                 //}
+                if (paymentLinkOrder != null)
+                {
+                    var tracked = await NikSmsManager.SendTrackedSingleAsync(message.Body, message.Destination, SMSUsername, SMSPassword, SMSSenderNumber);
+                    bool accepted = tracked.ReturnType;
+                    TfShop.Infrastructure.EventLog.Logger.Add(accepted==true ? Convert.ToInt16(1) : Convert.ToInt16(5), "api", "payment-link-admin-sms", accepted, accepted ? 200 : 502,
+                        "order=" + paymentLinkOrder + " | provider=NikSms | sender=" + SMSSenderNumber
+                        + " | status=" + tracked.status + " | nikId=" + (tracked.data ?? "missing"),
+                        DateTime.Now, "b11c3d7b-4d2d-4b58-85f1-2e8e0c8d6d84");
+                    return;
+                }
                 var result = await NikSmsManager.ss(message.Body, message.Destination, SMSUsername, SMSPassword, SMSSenderNumber);
                 if (result.ReturnType == false)
                 {
@@ -182,7 +192,9 @@ namespace TfShop
             else//kavenegar
             {
                 var api = new KavenegarApi("7145682F7961563461476B36596D5854424767322B385543736D70704C4B346F");
-                if (template == "NewLetmeKnowExist" || template == "NewLetmeKnowOff")
+                if (sendText)
+                    api.Send(SMSSenderNumber, message.Destination, message.Body);
+                else if (template == "NewLetmeKnowExist" || template == "NewLetmeKnowOff")
                     api.VerifyLookup(message.Destination, token, null, null, token10, null, template, Kavenegar.Models.Enums.VerifyLookupType.Sms);
                 else if (token != null && token2 != null && token3 != null && token10 != null && token20 != null)
                     api.VerifyLookup(message.Destination, token, token2, token3, token10, token20, template, Kavenegar.Models.Enums.VerifyLookupType.Sms);

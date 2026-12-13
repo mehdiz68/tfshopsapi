@@ -35,7 +35,7 @@ namespace Repository.Service
         public IEnumerable<Order> GetExpiredOrders()
         {
             DateTime nowdateTime = DateTime.Now;
-            return Get(x => x, x => x.IsOld == false && x.IsExpire == false && (x.ExpireDate != null && x.ExpireDate <= nowdateTime) && !x.OrderWallets.Any(s => s.Wallet.WalletAttributeWallets.Any(r => r.WalletAttribute.DataType == 23 && r.Value.ToLower() == "true")) && x.OrderStates.Any(s => s.state == Domain.OrderStatus.تایید_سفارش) && !x.OrderStates.Any(s => s.state == Domain.OrderStatus.تایید_پرداخت) && !x.OrderStates.Any(s => s.state == Domain.OrderStatus.لغو_شده), x => x.OrderBy(s => s.BankOrderId), "OrderDeliveries,OrderStates,OrderRows,User", 0, 5);
+            return Get(x => x, x => x.IsOld == false && x.IsExpire == false && (x.ExpireDate != null && x.ExpireDate <= nowdateTime) && (!context.OrderPaymentLinkVisits.Any(v => v.OrderId == x.Id) || x.OrderStates.Any(s => s.state == OrderStatus.عدم_تایید_سفارش)) && !x.OrderWallets.Any(s => s.Wallet.WalletAttributeWallets.Any(r => r.WalletAttribute.DataType == 23 && r.Value.ToLower() == "true")) && x.OrderStates.Any(s => s.state == Domain.OrderStatus.تایید_سفارش) && !x.OrderStates.Any(s => s.state == Domain.OrderStatus.تایید_پرداخت) && !x.OrderStates.Any(s => s.state == Domain.OrderStatus.لغو_شده), x => x.OrderBy(s => s.BankOrderId), "OrderDeliveries,OrderStates,OrderRows,User", 0, 5);
         }
         public IQueryable<Order> GetAllOrder(string userid, string date, string keyword)
         {
@@ -296,6 +296,11 @@ namespace Repository.Service
                 int? giftCodeId = null;
                 int? giftListCodeId = null;
                 var bankaccount = context.BankAccounts.Find(BankAccountId);
+                var linkOption = PaymentType == PaymentLinkOption.PaymentType
+                    ? context.PaymentLinkOptions.Find(BankAccountId) : null;
+                if (PaymentType == PaymentLinkOption.PaymentType
+                    && (linkOption == null || !linkOption.IsEnabled || bankaccount == null || !bankaccount.IsActive))
+                    return -2;
                 double hours = 0;
                 switch (PaymentType)
                 {
@@ -307,6 +312,7 @@ namespace Repository.Service
                     case 7: hours = bankaccount.torob_cancel_minutes / 60.0; break;
                     case 8: hours = bankaccount.dgpay_cancel_minutes / 60.0; break;
                     case 9: hours = bankaccount.snappay_cancel_minutes / 60.0; break;
+                    case PaymentLinkOption.PaymentType: hours = linkOption.ExpiryHours > 0 ? linkOption.ExpiryHours : 24; break;
                     default:
                         break;
                 }
@@ -442,6 +448,10 @@ namespace Repository.Service
                     }
                 }
                 #endregion
+
+                if (linkOption != null && !linkOption.AllowsPurchase(Math.Max(0L,
+                    ProductBasketItems.Sum(x => (long)x.finalPrice * x.UserQuantity) - Math.Max(0L, OffPrice))))
+                    return -2;
 
 
 
@@ -967,6 +977,11 @@ namespace Repository.Service
                             default:
                                 break;
                         }
+                    }
+                    if (linkOption != null && linkOption.CommissionPercent > 0)
+                    {
+                        var subtotal = Math.Max(0L, sumPrice + sumcost - Math.Max(0L, OffPrice));
+                        sumcommision = checked((int)(Math.Ceiling(subtotal * (decimal)linkOption.CommissionPercent / 100000m) * 1000m));
                     }
                     order.Commision = sumcommision;
 

@@ -4877,6 +4877,7 @@ namespace TfShop.Controllers
                 // معادل long basketprice توی _Step3.cshtml — جمع سبد منهای تخفیفِ نوع «کد_بن_تخفیف»
                 // (تخفیف نوع ارسال‌رایگان چیزی از basketprice کم نمی‌کنه)
                 long basketPriceForCard = basketStep1.ProductBasketItems.Sum(x => x.finalPrice * x.UserQuantity) - (offPriceType == "کد_بن_تخفیف" ? offPrice : 0);
+                long basketPriceForLink = Math.Max(0L, basketPriceForCard);
 
                 // معادل Model.BankAccounts.Where(x => x.HasCardToCard && ...) توی _Step3.cshtml —
                 // شرط isEstelam داخل همون Where تک‌کوئری تا نیازی به دو تا نوع مختلف (ternary) نباشه؛
@@ -5100,6 +5101,8 @@ namespace TfShop.Controllers
                         : paymentType == 3 ? selectedBankAccount.Commisioncard
                         : paymentType == 8 ? selectedBankAccount.Commisiondgpay
                         : paymentType == 9 ? selectedBankAccount.Commisionsnappay
+                        : paymentType == PaymentLinkOption.PaymentType
+                            ? uow.PaymentLinkOptions.GetByID(selectedBankAccount.Id)?.CommissionPercent ?? 0
                         : selectedBankAccount.Commision;
                     if (commissionPercent > 0)
                     {
@@ -5159,6 +5162,14 @@ namespace TfShop.Controllers
                     torobBankAccounts = torobBankAccounts,
                     dgpayBankAccounts = dgpayBankAccounts,
                     snappayBankAccounts = snappayBankAccounts,
+                    paymentLinkOptions = uow.PaymentLinkOptions.GetQueryList().AsNoTracking()
+                        .Where(x => !isEstelam && x.IsEnabled && x.BankAccount.IsActive && x.BankAccount.LanguageId == 1
+                            && (x.MinimumPurchaseToman == 0 || basketPriceForLink >= x.MinimumPurchaseToman)
+                            && (x.MaximumPurchaseToman == 0 || basketPriceForLink <= x.MaximumPurchaseToman))
+                        .OrderBy(x => x.BankAccount.DisplayOrder)
+                        .Select(x => new { Id = x.BankAccountId, Title = x.DisplayName, Description = x.CheckoutDescription,
+                            Image = x.Icon == null ? null : x.Icon.FileName })
+                        .ToList(),
                     offPrice = offPrice,
                     offPriceType = offPriceType,
                     userCurrentBon = userCurrentBon,
@@ -5486,10 +5497,20 @@ namespace TfShop.Controllers
                 // بقیه‌ی مقادیر (2/4/5/6/7/8) توی OrderService.AddOrder پشتیبانی می‌شن ولی هنوز
                 // مسیر فرانت‌شون پیاده نشده.
                 int payType = (paymentType.HasValue && paymentType.Value > 0) ? paymentType.Value : 1;
+                if (payType == PaymentLinkOption.PaymentType)
+                {
+                    var option = uow.PaymentLinkOptions.GetQueryList().FirstOrDefault(x =>
+                        x.BankAccountId == bankid && x.IsEnabled && x.BankAccount.IsActive && x.BankAccount.LanguageId == 1);
+                    if (option == null || !PaymentLinkOption.IsValidDestination(option.DestinationUrl)
+                        || basketStep1.ProductBasketItems.Any(x => x.productStateId == 2))
+                        return Json(new { statusCode = 404, Message = "روش پرداخت با لینک در دسترس نیست." });
+                }
 
                 bool isEstelam, validFreeSend;
                 string customerOrderId;
                 long orderId = uow.OrderRepository.AddOrder(userid, null, BasketItems, productBoxes, userDescription, sendFactor, bankid, payType, codeGift ?? "", bonCount ?? 0, setting.LanguageId ?? 1, "", out isEstelam, out validFreeSend, out customerOrderId);
+                if (orderId == -2 && payType == PaymentLinkOption.PaymentType)
+                    return Json(new { statusCode = 422, Message = "مبلغ خرید خارج از محدوده پرداخت با لینک است یا روش پرداخت غیرفعال شده است." });
 
                 if (!validFreeSend)
                 {
@@ -5663,6 +5684,93 @@ namespace TfShop.Controllers
         // تصمیم قبلی روی بک‌اند قدیمی باقی می‌مونه چون خودِ درگاه مستقیم به اون URL هیت می‌زنه.
         [HttpPost]
         [JWTAuthorize]
+        public async Task<JsonResult> PaymentLink(long id, bool open)
+        {
+            Response.Cache.SetNoStore();
+            var token = Request.Headers.GetValues("AuthToken").FirstOrDefault();
+            var userId = Authentication.ValidateToken(token);
+            if (userId == null)
+                return Json(new { statusCode = 404 });
+
+            var order = uow.OrderRepository.GetQueryList().Include("OrderWallets.Wallet").Include("OrderStates")
+                .FirstOrDefault(x => x.BankOrderId == id && x.UserId == userId);
+            var wallet = order?.OrderWallets.Select(x => x.Wallet).FirstOrDefault(x => x.PaymentType == PaymentLinkOption.PaymentType);
+            if (wallet == null)
+                return Json(new { statusCode = 404, Message = "این سفارش قابل پرداخت نیست." });
+            if (wallet.State || !order.OrderStates.Any(s => s.state == OrderStatus.تایید_سفارش)
+                || order.OrderStates.Any(s => s.state > OrderStatus.تایید_سفارش))
+                return Json(new { statusCode = 409, Message = "وضعیت فعلی سفارش اجازه پرداخت مجدد نمی‌دهد." });
+            if (order.IsExpire || order.ExpireDate <= DateTime.Now)
+                return Json(new { statusCode = 410, Message = "مهلت پرداخت این سفارش به پایان رسیده است." });
+
+            var option = uow.PaymentLinkOptions.GetQueryList().FirstOrDefault(x =>
+                x.BankAccountId == wallet.BankAccountId && x.IsEnabled && x.BankAccount.IsActive);
+            if (option == null || !PaymentLinkOption.IsValidDestination(option.DestinationUrl))
+                return Json(new { statusCode = 404, Message = "لینک پرداخت در دسترس نیست." });
+
+            if (!open)
+                return Json(new { statusCode = 200, title = option.DisplayName, instructions = option.Instructions, amount = wallet.Price });
+
+            System.Net.IPAddress clientIp;
+            var ip = System.Net.IPAddress.TryParse(Request.Headers["X-Payment-Client-IP"], out clientIp)
+                && ApiClientAuthorizeAttribute.IsAuthorized(Request)
+                ? clientIp.ToString() : Request.UserHostAddress;
+            var agent = Request.UserAgent;
+            string fingerprint;
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                fingerprint = BitConverter.ToString(hash.ComputeHash(System.Text.Encoding.UTF8.GetBytes(order.Id + ":" + token))).Replace("-", "");
+
+            var price = string.Format("{0:n0}", wallet.Price);
+            var alreadyClaimed = uow.PaymentLinkAdminNotices.GetQueryList().Any(x => x.OrderId == order.Id);
+            string mobile = null, message = null;
+            if (!alreadyClaimed)
+            {
+                mobile = uow.SettingRepository.Get(x => x.Mobile, x => x.LanguageId == 1).FirstOrDefault()?.Trim();
+                if (uow.SmsPatternRepository.GetQueryList().Any(x => x.smsPatternType == SmsPatternType.PaymentLinkAdminPending && x.state))
+                {
+                    message = Infrastructure.Sms.Pattern.GetSmsBody(SmsPatternType.PaymentLinkAdminPending,
+                        userId, order.CustomerOrderId, null, null, null, null, option.DisplayName, "در انتظار حسابداری", price);
+                }
+            }
+            var notify = !alreadyClaimed && !string.IsNullOrWhiteSpace(mobile) && !string.IsNullOrWhiteSpace(message);
+            if (notify)
+                uow.PaymentLinkAdminNotices.Insert(new OrderPaymentLinkAdminNotice { OrderId = order.Id, ClaimedAtUtc = DateTime.UtcNow });
+            uow.PaymentLinkVisits.Insert(new OrderPaymentLinkVisit
+            {
+                OrderId = order.Id, VisitedAtUtc = DateTime.UtcNow, AmountToman = wallet.Price,
+                IpAddress = ip == null ? null : ip.Substring(0, Math.Min(ip.Length, 45)),
+                UserAgent = agent == null ? null : agent.Substring(0, Math.Min(agent.Length, 512)),
+                SessionFingerprint = fingerprint
+            });
+            try { await uow.SaveAsync(); }
+            catch (System.Data.Entity.Infrastructure.DbUpdateException)
+            {
+                return Json(new { statusCode = 409, Message = "انتقال ثبت نشد. دوباره تلاش کنید." });
+            }
+            if (notify)
+            {
+                try
+                {
+                    Infrastructure.EventLog.Logger.Add(1, "api", "payment-link-admin-sms", true, 200,
+                        "attempt | order=" + order.CustomerOrderId, DateTime.Now, userId);
+                    await new SmsService().SendSMSAsync(new IdentityMessage { Destination = mobile, Body = message },
+                        Public: true, sendText: true, paymentLinkOrder: Convert.ToString(order.CustomerOrderId));
+                }
+                catch (Exception ex)
+                {
+                    Infrastructure.EventLog.Logger.Add(5, "api", "payment-link-admin-sms", false, 500,
+                        "order=" + order.CustomerOrderId + " | " + ex.GetType().Name, DateTime.Now, userId);
+                }
+            }
+            else if (!alreadyClaimed)
+                Infrastructure.EventLog.Logger.Add(5, "api", "payment-link-admin-sms", false, 400,
+                    "order=" + order.CustomerOrderId + (string.IsNullOrWhiteSpace(mobile) ? " | missing-manager-mobile" : " | missing-active-template"),
+                    DateTime.Now, userId);
+            return Json(new { statusCode = 200, url = option.DestinationUrl });
+        }
+
+        [HttpPost]
+        [JWTAuthorize]
         public async Task<JsonResult> OnlinePay(long id, int bankId)
         {
             string Token = Request.Headers.GetValues("AuthToken").FirstOrDefault();
@@ -5707,6 +5815,9 @@ namespace TfShop.Controllers
                     }
                     return Json(new { Message = "سفارش یافت نشد.", url = "/", statusCode = 404 }, JsonRequestBehavior.AllowGet);
                 }
+
+                if (order.OrderWallets.Any(x => x.Wallet.PaymentType == PaymentLinkOption.PaymentType))
+                    return Json(new { statusCode = 409 }, JsonRequestBehavior.AllowGet);
 
                 // معادلِ inforder.UpdateQuantity(order) توی CartController.OnlinePay قدیمی - نسخه‌ی
                 // API این‌جا هیچ‌وقت این رو صدا نمی‌زد (نه قبل از استخراج، نه بعدش)، یعنی موجودی
