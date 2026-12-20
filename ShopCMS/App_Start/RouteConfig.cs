@@ -94,6 +94,9 @@ namespace TfShop
             routes.MapRoute(name: "TFMagVideocategory_details", url: "TFMag/videoCategory/{id}/{title}", defaults: new { controller = "TFMag", action = "VideoCategory" }, namespaces: new string[] { "TfShop.Controllers" });
             routes.MapRoute(name: "TFMagpodcastcategory_details", url: "TFMag/podcastCategory/{id}/{title}", defaults: new { controller = "TFMag", action = "podcastCategory" }, namespaces: new string[] { "TfShop.Controllers" });
 
+            routes.MapRoute("AdminApiV1", "admin/v1/{action}",
+                new { controller = "AdminV1" }, new[] { "TfShop.Controllers" });
+
             routes.MapRoute(
               name: "Default",
               url: "{controller}/{action}/{id}/{title}/{page}",

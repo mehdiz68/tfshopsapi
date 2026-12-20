@@ -416,6 +416,13 @@
     <Compile Include="Areas\Admin\ViewModels\Report\FactorReport.cs" />
     <Compile Include="Areas\Admin\ViewModels\Report\LabelReport.cs" />
     <Compile Include="Controllers\ApiV1Controller.cs" />
+    <Compile Include="Controllers\AdminV1Controller.cs" />
+    <Compile Include="Controllers\AdminV1Users.cs" />
+    <Compile Include="Controllers\AdminV1Tools.cs" />
+    <Compile Include="Controllers\AdminV1Content.cs" />
+    <Compile Include="Controllers\AdminV1Interactions.cs" />
+    <Compile Include="Controllers\AdminV1Records.cs" />
+    <Compile Include="Controllers\AdminV1AdvertisingSms.cs" />
     <Compile Include="Controllers\PushController.cs" />
     <Compile Include="App_Start\BundleConfig.cs" />
     <Compile Include="App_Start\Combres.cs" />

@@ -9477,14 +9477,10 @@ namespace TfShop.Controllers
                 }, JsonRequestBehavior.AllowGet);
             }
 
-            if (uow.RedirectUrlRepository.Any(x => x.Id, x => x.SourceTypeId == 3 && x.SourceLinkId == id.Value))
-            {
-                return Json(new
-                {
-                    url = uow.RedirectUrlRepository.Get(x => x.DestinationUrl, x => x.SourceTypeId == 6 && x.SourceLinkId == id.Value).First(),
-                    statusCode = 301
-                }, JsonRequestBehavior.AllowGet);
-            }
+            var tagRedirect = context.RedirectUrls.AsNoTracking().Where(x => x.SourceTypeId == 3 && x.SourceLinkId == id.Value)
+                .OrderByDescending(x => x.IsActive).ThenByDescending(x => x.Id).Select(x => x.DestinationUrl).FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(tagRedirect))
+                return Json(new { url = tagRedirect, statusCode = 301 }, JsonRequestBehavior.AllowGet);
 
             try
             {
@@ -10548,10 +10544,39 @@ namespace TfShop.Controllers
                 productGoogleFaq = uow.ProductQuestionRepository.GetProductGoogleFAQ(id.Value),
                 productGoogleReview = uow.ProductRepository.GetProductReviewGoogleList(id.Value),
                 ProductGoogleVideos = uow.ProductRepository.GetProductVideoGoogleList(id.Value),
+                installmentPlans = ProductInstallmentPlans(),
                 data = product,
                 url = "",
                 statusCode = 200
             }, JsonRequestBehavior.AllowGet);
+        }
+
+        private object ProductInstallmentPlans()
+        {
+            var digipay = uow.BankAccountRepository.GetQueryList().AsNoTracking()
+                .Where(x => x.IsActive && x.LanguageId == 1 && x.dgpay)
+                .OrderBy(x => x.DisplayOrder).ThenBy(x => x.Id)
+                .Select(x => new
+                {
+                    commission = x.Commisiondgpay,
+                    min = x.MinBasketPricedgpay,
+                    max = x.MaxBasketPricedgpay,
+                    logo = x.AttachementIddgpay.HasValue && x.Imagedgpay != null ? x.Imagedgpay.FileName : null
+                }).ToList();
+
+            // The storefront currently offers SnappPay through the manual payment link.
+            var snappay = uow.PaymentLinkOptions.GetQueryList().AsNoTracking()
+                .Where(x => x.IsEnabled && x.BankAccount.IsActive && x.BankAccount.LanguageId == 1)
+                .OrderBy(x => x.BankAccount.DisplayOrder).ThenBy(x => x.BankAccountId)
+                .Select(x => new
+                {
+                    commission = x.CommissionPercent,
+                    min = x.MinimumPurchaseToman,
+                    max = x.MaximumPurchaseToman,
+                    logo = x.Icon == null ? null : x.Icon.FileName
+                }).ToList();
+
+            return new { digipay, snappay };
         }
 
         [HttpPost]
